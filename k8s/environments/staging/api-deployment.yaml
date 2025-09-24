@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-deployment
+  namespace: alphacopilot-staging
+  labels:
+    app: alphacopilot-api
+    environment: staging
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: alphacopilot-api
+  template:
+    metadata:
+      labels:
+        app: alphacopilot-api
+        environment: staging
+    spec:
+      serviceAccountName: alphacopilot-api-sa
+      containers:
+      - name: api
+        image: alphacopilot/api:staging
+        ports:
+        - containerPort: 8000
+        env:
+        - name: ENVIRONMENT
+          value: "staging"
+        - name: LOG_LEVEL
+          value: "INFO"
+        - name: AWS_REGION
+          value: "sa-east-1"
+        envFrom:
+        - secretRef:
+            name: alphacopilot-secrets
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "200m"
+          limits:
+            memory: "512Mi"
+            cpu: "400m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 5

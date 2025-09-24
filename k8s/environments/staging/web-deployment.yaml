@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-deployment
+  namespace: alphacopilot-staging
+  labels:
+    app: alphacopilot-web
+    environment: staging
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: alphacopilot-web
+  template:
+    metadata:
+      labels:
+        app: alphacopilot-web
+        environment: staging
+    spec:
+      containers:
+      - name: web
+        image: alphacopilot/web:staging
+        ports:
+        - containerPort: 80
+        env:
+        - name: VITE_API_BASE
+          value: "http://api-svc.alphacopilot-staging.svc.cluster.local"
+        - name: VITE_ENV
+          value: "staging"
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-svc
+  namespace: alphacopilot-staging
+  labels:
+    app: alphacopilot-web
+    environment: staging
+spec:
+  selector:
+    app: alphacopilot-web
+  ports:
+  - port: 80
+    targetPort: 80
+    protocol: TCP
+  type: ClusterIP

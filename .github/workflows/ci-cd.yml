@@ -1,0 +1,279 @@
+name: AlphaCopilot CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, staging, develop ]
+  pull_request:
+    branches: [ main, staging ]
+
+env:
+  AWS_REGION: sa-east-1
+  EKS_CLUSTER_NAME: alphacopilot-eks
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.sa-east-1.amazonaws.com
+  API_IMAGE_REPO: alphacopilot/api
+  WEB_IMAGE_REPO: alphacopilot/web
+
+jobs:
+  # Job 1: Testes e Linting
+  test:
+    name: 🧪 Tests & Quality Check
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+        
+    - name: Cache pip dependencies
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+        
+    - name: Install API dependencies
+      run: |
+        cd api
+        pip install -r requirements.txt
+        pip install pytest black flake8 mypy
+        
+    - name: Lint with flake8
+      run: |
+        cd api
+        flake8 app/ --count --select=E9,F63,F7,F82 --show-source --statistics
+        flake8 app/ --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+        
+    - name: Format check with Black
+      run: |
+        cd api
+        black --check app/
+        
+    - name: Type check with mypy
+      run: |
+        cd api
+        mypy app/ --ignore-missing-imports
+        
+    - name: Run unit tests
+      run: |
+        cd api
+        pytest tests/ -v --cov=app --cov-report=xml
+        
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        file: ./api/coverage.xml
+        flags: unittests
+        name: codecov-umbrella
+
+  # Job 2: Security Scan
+  security:
+    name: 🔒 Security Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+        
+    - name: Upload Trivy scan results
+      uses: github/codeql-action/upload-sarif@v2
+      if: always()
+      with:
+        sarif_file: 'trivy-results.sarif'
+
+  # Job 3: Build e Push das Imagens
+  build:
+    name: 🏗️ Build & Push Images
+    runs-on: ubuntu-latest
+    needs: [test, security]
+    if: github.event_name == 'push'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Login to Amazon ECR
+      id: login-ecr
+      uses: aws-actions/amazon-ecr-login@v2
+      
+    - name: Set image tags
+      id: tags
+      run: |
+        echo "IMAGE_TAG=${GITHUB_SHA:0:8}" >> $GITHUB_OUTPUT
+        echo "BRANCH_TAG=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+        
+    - name: Build and push API image
+      run: |
+        cd api
+        docker build -t $ECR_REGISTRY/$API_IMAGE_REPO:${{ steps.tags.outputs.IMAGE_TAG }} .
+        docker tag $ECR_REGISTRY/$API_IMAGE_REPO:${{ steps.tags.outputs.IMAGE_TAG }} $ECR_REGISTRY/$API_IMAGE_REPO:${{ steps.tags.outputs.BRANCH_TAG }}
+        docker push $ECR_REGISTRY/$API_IMAGE_REPO:${{ steps.tags.outputs.IMAGE_TAG }}
+        docker push $ECR_REGISTRY/$API_IMAGE_REPO:${{ steps.tags.outputs.BRANCH_TAG }}
+        
+    - name: Build and push Web image
+      run: |
+        cd web
+        docker build -t $ECR_REGISTRY/$WEB_IMAGE_REPO:${{ steps.tags.outputs.IMAGE_TAG }} .
+        docker tag $ECR_REGISTRY/$WEB_IMAGE_REPO:${{ steps.tags.outputs.IMAGE_TAG }} $ECR_REGISTRY/$WEB_IMAGE_REPO:${{ steps.tags.outputs.BRANCH_TAG }}
+        docker push $ECR_REGISTRY/$WEB_IMAGE_REPO:${{ steps.tags.outputs.IMAGE_TAG }}
+        docker push $ECR_REGISTRY/$WEB_IMAGE_REPO:${{ steps.tags.outputs.BRANCH_TAG }}
+
+    outputs:
+      image-tag: ${{ steps.tags.outputs.IMAGE_TAG }}
+      
+  # Job 4: Deploy para Development
+  deploy-dev:
+    name: 🚀 Deploy to Development
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/develop'
+    environment: development
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Update kube config
+      run: aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --region $AWS_REGION
+      
+    - name: Deploy to development
+      run: |
+        kubectl set image deployment/api-deployment api=$ECR_REGISTRY/$API_IMAGE_REPO:${{ needs.build.outputs.image-tag }} -n alphacopilot-dev
+        kubectl set image deployment/web-deployment web=$ECR_REGISTRY/$WEB_IMAGE_REPO:${{ needs.build.outputs.image-tag }} -n alphacopilot-dev
+        kubectl rollout status deployment/api-deployment -n alphacopilot-dev --timeout=300s
+        kubectl rollout status deployment/web-deployment -n alphacopilot-dev --timeout=300s
+        
+    - name: Run smoke tests
+      run: |
+        DEV_URL=$(kubectl get ingress alphacopilot-ingress -n alphacopilot-dev -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+        curl -f http://$DEV_URL/api/health || exit 1
+
+  # Job 5: Deploy para Staging
+  deploy-staging:
+    name: 🚀 Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/staging'
+    environment: staging
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Update kube config
+      run: aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --region $AWS_REGION
+      
+    - name: Deploy to staging
+      run: |
+        kubectl set image deployment/api-deployment api=$ECR_REGISTRY/$API_IMAGE_REPO:${{ needs.build.outputs.image-tag }} -n alphacopilot-staging
+        kubectl set image deployment/web-deployment web=$ECR_REGISTRY/$WEB_IMAGE_REPO:${{ needs.build.outputs.image-tag }} -n alphacopilot-staging
+        kubectl rollout status deployment/api-deployment -n alphacopilot-staging --timeout=300s
+        kubectl rollout status deployment/web-deployment -n alphacopilot-staging --timeout=300s
+        
+    - name: Run integration tests
+      run: |
+        STAGING_URL=$(kubectl get ingress alphacopilot-ingress -n alphacopilot-staging -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+        # Executar testes de integração aqui
+        curl -f http://$STAGING_URL/api/health || exit 1
+
+  # Job 6: Deploy para Production
+  deploy-production:
+    name: 🚀 Deploy to Production
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Update kube config
+      run: aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --region $AWS_REGION
+      
+    - name: Deploy to production (Blue/Green)
+      run: |
+        # Blue/Green deployment strategy
+        kubectl set image deployment/api-deployment api=$ECR_REGISTRY/$API_IMAGE_REPO:${{ needs.build.outputs.image-tag }} -n alphacopilot
+        kubectl set image deployment/web-deployment web=$ECR_REGISTRY/$WEB_IMAGE_REPO:${{ needs.build.outputs.image-tag }} -n alphacopilot
+        
+        # Wait for rollout to complete
+        kubectl rollout status deployment/api-deployment -n alphacopilot --timeout=600s
+        kubectl rollout status deployment/web-deployment -n alphacopilot --timeout=600s
+        
+    - name: Production health check
+      run: |
+        PROD_URL=$(kubectl get ingress alphacopilot-ingress -n alphacopilot -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+        
+        # Aguardar ALB atualizar
+        sleep 30
+        
+        # Health check
+        for i in {1..5}; do
+          if curl -f http://$PROD_URL/api/health; then
+            echo "Health check passed"
+            break
+          fi
+          echo "Health check failed, attempt $i/5"
+          sleep 10
+        done
+        
+    - name: Rollback on failure
+      if: failure()
+      run: |
+        echo "Deploy failed, rolling back..."
+        kubectl rollout undo deployment/api-deployment -n alphacopilot
+        kubectl rollout undo deployment/web-deployment -n alphacopilot
+        kubectl rollout status deployment/api-deployment -n alphacopilot --timeout=300s
+        kubectl rollout status deployment/web-deployment -n alphacopilot --timeout=300s
+
+  # Job 7: Notificações
+  notify:
+    name: 📢 Notify Results
+    runs-on: ubuntu-latest
+    needs: [deploy-dev, deploy-staging, deploy-production]
+    if: always()
+    
+    steps:
+    - name: Notify Slack
+      uses: 8398a7/action-slack@v3
+      if: always()
+      with:
+        status: ${{ job.status }}
+        channel: '#deployments'
+        webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        fields: repo,message,commit,author,action,eventName,ref,workflow

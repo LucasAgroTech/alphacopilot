@@ -1,0 +1,62 @@
+# AlphaCopilot Terraform Configuration Example
+# Copie este arquivo para terraform.tfvars e ajuste os valores
+
+# Basic Configuration
+aws_region   = "sa-east-1"
+environment  = "production"
+project_name = "alphacopilot"
+
+# Networking
+vpc_cidr        = "10.0.0.0/16"
+private_subnets = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
+public_subnets  = ["10.0.101.0/24", "10.0.102.0/24", "10.0.103.0/24"]
+
+# EKS Configuration
+cluster_name            = "alphacopilot-eks"
+kubernetes_version      = "1.28"
+node_instance_types     = ["t3.large"]
+node_group_min_size     = 1
+node_group_max_size     = 10
+node_group_desired_size = 3
+
+# Database Configuration
+db_instance_class       = "db.t3.micro"
+postgres_version        = "16.3"
+db_allocated_storage    = 20
+db_max_allocated_storage = 100
+db_name                 = "alphacopilot"
+db_username             = "postgres"
+db_password             = "CHANGE_ME_STRONG_PASSWORD"
+
+# Redis Configuration
+redis_node_type       = "cache.t4g.micro"
+redis_num_cache_nodes = 1
+
+# Domain Configuration
+domain_name         = "seudominio.com"
+create_route53_zone = true
+
+# GitHub Integration
+github_org  = "seu-usuario"
+github_repo = "alphacopilot"
+
+# Feature Flags
+enable_cloudwatch_logs    = true
+enable_container_insights = true
+enable_encryption         = true
+enable_waf               = false
+enable_spot_instances    = false
+
+# Backup Configuration
+backup_retention_days = 7
+
+# Environment-specific overrides
+environment_config = {
+  # Production overrides
+  db_instance_class           = "db.t3.small"
+  redis_node_type            = "cache.t4g.small"
+  node_instance_types        = ["t3.large", "t3.xlarge"]
+  node_group_desired_size    = 3
+  backup_retention_days      = 14
+  enable_deletion_protection = true
+}

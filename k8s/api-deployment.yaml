@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-deployment
+  namespace: alphacopilot
+  labels:
+    app: alphacopilot-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: alphacopilot-api
+  template:
+    metadata:
+      labels:
+        app: alphacopilot-api
+    spec:
+      serviceAccountName: alphacopilot-api-sa
+      containers:
+      - name: api
+        image: <SEU_REGISTRO>/alpha-api:latest
+        ports:
+        - containerPort: 8000
+        env:
+        - name: AWS_REGION
+          valueFrom:
+            configMapKeyRef:
+              name: alphacopilot-config
+              key: AWS_REGION
+        - name: ENVIRONMENT
+          valueFrom:
+            configMapKeyRef:
+              name: alphacopilot-config
+              key: ENVIRONMENT
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              name: alphacopilot-config
+              key: LOG_LEVEL
+        envFrom:
+        - secretRef:
+            name: alphacopilot-secrets
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 5

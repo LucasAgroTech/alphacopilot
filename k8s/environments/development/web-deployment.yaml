@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-deployment
+  namespace: alphacopilot-dev
+  labels:
+    app: alphacopilot-web
+    environment: development
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alphacopilot-web
+  template:
+    metadata:
+      labels:
+        app: alphacopilot-web
+        environment: development
+    spec:
+      containers:
+      - name: web
+        image: alphacopilot/web:develop
+        ports:
+        - containerPort: 80
+        env:
+        - name: VITE_API_BASE
+          value: "http://api-svc.alphacopilot-dev.svc.cluster.local"
+        - name: VITE_ENV
+          value: "development"
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-svc
+  namespace: alphacopilot-dev
+  labels:
+    app: alphacopilot-web
+    environment: development
+spec:
+  selector:
+    app: alphacopilot-web
+  ports:
+  - port: 80
+    targetPort: 80
+    protocol: TCP
+  type: ClusterIP
